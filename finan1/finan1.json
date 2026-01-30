@@ -1,0 +1,423 @@
+{
+  "name": "Invoice Processing & Accounts Payable Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "operation": "parse",
+        "extract_attachments": true,
+        "extract_body_text": true,
+        "metadata_fields": {
+          "sender": "headers.From",
+          "subject": "headers.Subject",
+          "received_date": "headers.Date",
+          "message_id": "headers.Message-ID"
+        },
+        "attachment_handling": {
+          "max_size_mb": 25,
+          "allowed_types": ["application/pdf", "image/jpeg", "image/png"],
+          "virus_scan": true,
+          "ocr_fallback": true
+        }
+      },
+      "name": "Extract Email Invoice",
+      "type": "n8n-nodes-base.emailTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "id": "node_1",
+      "credentials": {
+        "email": {
+          "id": "email_credential_id",
+          "name": "Email Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "ocr_engine": "tesseract",
+        "languages": ["eng", "fra", "deu", "spa"],
+        "extraction_rules": {
+          "invoice_number": {
+            "patterns": ["Invoice #(\\S+)", "INV-(\\d+)", "Bill No[.:]\\s*(\\S+)"],
+            "required": true
+          },
+          "invoice_date": {
+            "patterns": ["Date[.:]\\s*(\\d{1,2}[./-]\\d{1,2}[./-]\\d{2,4})", "Invoice Date[.:]\\s*(.+)", "Billing Date[.:]\\s*(.+)"],
+            "format": "auto_detect"
+          },
+          "due_date": {
+            "patterns": ["Due Date[.:]\\s*(.+)", "Payment Due[.:]\\s*(.+)", "Net (\\d+) days"],
+            "format": "auto_detect"
+          },
+          "vendor_name": {
+            "patterns": ["From[.:]\\s*(.+)", "Supplier[.:]\\s*(.+)", "Bill From[.:]\\s*(.+)"],
+            "confidence_threshold": 0.8
+          },
+          "total_amount": {
+            "patterns": ["Total[.:]\\s*\\$?(\\d+[.,]\\d+)", "Amount Due[.:]\\s*\\$?(\\d+[.,]\\d+)", "Balance Due[.:]\\s*\\$?(\\d+[.,]\\d+)"],
+            "currency_detection": true
+          }
+        },
+        "validation": {
+          "check_duplicates": true,
+          "validate_amounts": true,
+          "cross_check_totals": true
+        }
+      },
+      "name": "OCR & PDF Parser",
+      "type": "n8n-nodes-base.pdfParser",
+      "typeVersion": 1,
+      "position": [460, 300],
+      "id": "node_2"
+    },
+    {
+      "parameters": {
+        "language": "python",
+        "code": "def validate_invoice(invoice_data, vendor_db):\n    validation_results = {\n        'is_valid': True,\n        'errors': [],\n        'warnings': [],\n        'vendor_info': {}\n    }\n    \n    required_fields = ['invoice_number', 'invoice_date', 'total_amount', 'vendor_name']\n    for field in required_fields:\n        if not invoice_data.get(field):\n            validation_results['errors'].append(f'Missing required field: {field}')\n            validation_results['is_valid'] = False\n    \n    return validation_results"
+      },
+      "name": "Validate Invoice Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [680, 300],
+      "id": "node_3"
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "folder_structure": "AP/Invoices/{{year}}/{{month}}/{{vendor_name}}",
+        "file_naming": "{{invoice_number}}_{{vendor_name}}_{{invoice_date}}.pdf",
+        "metadata": {
+          "invoice_number": "{{invoice_number}}",
+          "vendor": "{{vendor_name}}",
+          "amount": "{{total_amount}}",
+          "date": "{{invoice_date}}",
+          "status": "received"
+        },
+        "permissions": {
+          "shared_with": ["ap-team@company.com"],
+          "access_level": "viewer",
+          "notify": false
+        }
+      },
+      "name": "Store Invoice in Google Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 1,
+      "position": [900, 300],
+      "id": "node_4",
+      "credentials": {
+        "googleDrive": {
+          "id": "google_drive_credential_id",
+          "name": "Google Drive Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "function determineApprovalFlow(invoiceData, vendorInfo, companyPolicy) {\n    const amount = parseFloat(invoiceData.total_amount);\n    const thresholds = companyPolicy.approval_thresholds;\n    \n    let approvalFlow = {\n        required_approvers: [],\n        auto_approve: false\n    };\n    \n    if (amount <= thresholds.auto_approve) {\n        approvalFlow.auto_approve = true;\n        approvalFlow.required_approvers = ['system_auto_approval'];\n    } else if (amount <= thresholds.manager) {\n        approvalFlow.required_approvers = ['manager@company.com'];\n    } else {\n        approvalFlow.required_approvers = ['director@company.com'];\n    }\n    \n    return approvalFlow;\n}"
+      },
+      "name": "Determine Approval Workflow",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1120, 300],
+      "id": "node_5"
+    },
+    {
+      "parameters": {
+        "operation": "create_card",
+        "board_id": "{{TRELLO_AP_BOARD_ID}}",
+        "list_name": "Pending Approval",
+        "card_details": {
+          "name": "INV-{{invoice_number}} - {{vendor_name}} - ${{total_amount}}",
+          "desc": "**Invoice Details**\\n- Invoice #: {{invoice_number}}\\n- Vendor: {{vendor_name}}\\n- Amount: ${{total_amount}}"
+        }
+      },
+      "name": "Create Trello Approval Card",
+      "type": "n8n-nodes-base.trello",
+      "typeVersion": 1,
+      "position": [1340, 200],
+      "id": "node_6",
+      "credentials": {
+        "trello": {
+          "id": "trello_credential_id",
+          "name": "Trello Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "create_task",
+        "workspace_id": "{{ASANA_WORKSPACE_ID}}",
+        "project_id": "{{ASANA_AP_PROJECT_ID}}",
+        "task_details": {
+          "name": "Approve Invoice: {{invoice_number}}",
+          "notes": "**Vendor:** {{vendor_name}}\\n**Amount:** ${{total_amount}}"
+        }
+      },
+      "name": "Create Asana Approval Task",
+      "type": "n8n-nodes-base.asana",
+      "typeVersion": 1,
+      "position": [1340, 400],
+      "id": "node_7",
+      "credentials": {
+        "asana": {
+          "id": "asana_credential_id",
+          "name": "Asana Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "/webhook/approval",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Monitor Approval Status",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [1560, 300],
+      "id": "node_8",
+      "webhookId": "approval_webhook"
+    },
+    {
+      "parameters": {
+        "operation": "create_bill",
+        "authentication": "oauth2",
+        "realm_id": "{{QUICKBOOKS_REALM_ID}}",
+        "bill_data": {
+          "VendorRef": {
+            "value": "{{vendor_qb_id}}",
+            "name": "{{vendor_name}}"
+          },
+          "TxnDate": "{{invoice_date}}",
+          "DueDate": "{{due_date}}",
+          "TotalAmt": "{{total_amount}}"
+        }
+      },
+      "name": "Create QuickBooks Bill",
+      "type": "n8n-nodes-base.quickbooks",
+      "typeVersion": 1,
+      "position": [1780, 300],
+      "id": "node_9",
+      "credentials": {
+        "quickbooks": {
+          "id": "quickbooks_credential_id",
+          "name": "QuickBooks Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "python",
+        "code": "def schedule_payment(invoice_data, vendor_info, cash_flow):\n    from datetime import datetime, timedelta\n    \n    invoice_date = datetime.strptime(invoice_data['invoice_date'], '%Y-%m-%d')\n    payment_terms = vendor_info.get('payment_terms', 'Net 30')\n    \n    if 'Net' in payment_terms:\n        days = int(payment_terms.split('Net')[1].strip())\n        due_date = invoice_date + timedelta(days=days)\n    else:\n        due_date = invoice_date + timedelta(days=30)\n    \n    payment_schedule = {\n        'due_date': due_date.strftime('%Y-%m-%d'),\n        'scheduled_date': due_date.strftime('%Y-%m-%d'),\n        'payment_method': 'ach',\n        'amount': float(invoice_data['total_amount']),\n        'currency': invoice_data.get('currency', 'USD')\n    }\n    \n    return payment_schedule"
+      },
+      "name": "Schedule Payment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [2000, 300],
+      "id": "node_11"
+    },
+    {
+      "parameters": {
+        "to": "{{approver_emails}}",
+        "cc": ["ap-team@company.com"],
+        "subject": "Approval Required: Invoice {{invoice_number}}",
+        "body": "Please approve invoice {{invoice_number}} for ${{total_amount}} from {{vendor_name}}."
+      },
+      "name": "Send Approval Request Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 1,
+      "position": [1340, 100],
+      "id": "node_13",
+      "credentials": {
+        "smtp": {
+          "id": "smtp_credential_id",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "to": "{{vendor_contact_email}}",
+        "subject": "Payment Confirmation: Invoice {{invoice_number}}",
+        "body": "Payment of ${{payment_amount}} has been processed for invoice {{invoice_number}}."
+      },
+      "name": "Send Payment Notification",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 1,
+      "position": [2220, 300],
+      "id": "node_14",
+      "credentials": {
+        "smtp": {
+          "id": "smtp_credential_id",
+          "name": "SMTP Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "ap_audit_log",
+        "connection_string": "{{AUDIT_DB_CONNECTION}}",
+        "data_mapping": {
+          "timestamp": "{{now()}}",
+          "invoice_id": "{{invoice_number}}",
+          "action": "{{action}}",
+          "performed_by": "{{performer}}"
+        }
+      },
+      "name": "Update Audit Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [2440, 300],
+      "id": "node_16",
+      "credentials": {
+        "postgres": {
+          "id": "postgres_credential_id",
+          "name": "PostgreSQL Database"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javascript",
+        "code": "function generateAPReports(invoices, period) {\n    const now = new Date();\n    const reports = {\n        aging_report: {\n            title: `AP Aging Report - ${period}`,\n            generated: now.toISOString(),\n            summary: {},\n            aging_buckets: {}\n        },\n        vendor_analysis: {\n            title: `Vendor Analysis - ${period}`,\n            top_vendors: []\n        }\n    };\n    \n    const agingBuckets = {\n        'current': 0,\n        '1-30': 0,\n        '31-60': 0,\n        '61-90': 0,\n        '90+': 0\n    };\n    \n    let totalOutstanding = 0;\n    let totalInvoices = 0;\n    \n    invoices.forEach(invoice => {\n        if (invoice.status === 'approved' || invoice.status === 'pending_payment') {\n            const dueDate = new Date(invoice.due_date);\n            const daysOverdue = Math.max(0, Math.ceil((now - dueDate) / (1000 * 60 * 60 * 24)));\n            const amount = parseFloat(invoice.total_amount);\n            \n            totalOutstanding += amount;\n            totalInvoices++;\n            \n            if (daysOverdue <= 0) {\n                agingBuckets['current'] += amount;\n            } else if (daysOverdue <= 30) {\n                agingBuckets['1-30'] += amount;\n            } else if (daysOverdue <= 60) {\n                agingBuckets['31-60'] += amount;\n            } else if (daysOverdue <= 90) {\n                agingBuckets['61-90'] += amount;\n            } else {\n                agingBuckets['90+'] += amount;\n            }\n            \n            const vendorName = invoice.vendor_name;\n            const vendorIndex = reports.vendor_analysis.top_vendors.findIndex(v => v.name === vendorName);\n            \n            if (vendorIndex === -1) {\n                reports.vendor_analysis.top_vendors.push({\n                    name: vendorName,\n                    total_amount: amount,\n                    invoice_count: 1\n                });\n            } else {\n                reports.vendor_analysis.top_vendors[vendorIndex].total_amount += amount;\n                reports.vendor_analysis.top_vendors[vendorIndex].invoice_count += 1;\n            }\n        }\n    });\n    \n    reports.vendor_analysis.top_vendors.sort((a, b) => b.total_amount - a.total_amount);\n    \n    reports.aging_report.summary = {\n        total_outstanding: totalOutstanding,\n        total_invoices: totalInvoices\n    };\n    \n    reports.aging_report.aging_buckets = agingBuckets;\n    \n    return reports;\n}"
+      },
+      "name": "Generate AP Reports",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [2660, 300],
+      "id": "node_18"
+    }
+  ],
+  "connections": {
+    "Extract Email Invoice": {
+      "main": [
+        [
+          {
+            "node": "OCR & PDF Parser",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR & PDF Parser": {
+      "main": [
+        [
+          {
+            "node": "Validate Invoice Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Invoice Data": {
+      "main": [
+        [
+          {
+            "node": "Store Invoice in Google Drive",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Determine Approval Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Invoice in Google Drive": {
+      "main": [
+        [
+          {
+            "node": "Determine Approval Workflow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Determine Approval Workflow": {
+      "main": [
+        [
+          {
+            "node": "Create Trello Approval Card",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Approval Request Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Trello Approval Card": {
+      "main": [
+        [
+          {
+            "node": "Monitor Approval Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monitor Approval Status": {
+      "main": [
+        [
+          {
+            "node": "Create QuickBooks Bill",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create QuickBooks Bill": {
+      "main": [
+        [
+          {
+            "node": "Schedule Payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Payment": {
+      "main": [
+        [
+          {
+            "node": "Send Payment Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Payment Notification": {
+      "main": [
+        [
+          {
+            "node": "Update Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "staticData": null,
+  "meta": {
+    "instanceId": "instance_id"
+  },
+  "id": "workflow_id",
+  "tags": []
+}
